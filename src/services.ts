@@ -15,6 +15,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -22,9 +23,26 @@ import type { Ctx, Platform } from './types';
 import { DEFAULT_BASES } from './types';
 import { dlog, klog, isDebugLog } from './log';
 
+/** 上游服务的运行载体：Windows/桌面用子进程，Android 用进程内 Worker。 */
+type ManagedHandle = ChildProcess | Worker;
+
 interface ManagedProc {
-  proc: ChildProcess;
+  handle: ManagedHandle;
+  mode: 'process' | 'worker';
   port: number;
+}
+
+/** 判断当前 Node 的 execPath 是否是可执行 node。
+ *  Android 版咔咔珂把 Node 嵌进 App 进程，execPath 是 /system/bin/app_process64
+ *  （Zygote），PATH 里也没有 node；spawn 它会 SIGABRT。此时必须用 Worker 模式。
+ */
+function useWorkerMode(): boolean {
+  const exe = process.execPath.toLowerCase();
+  // 明确的 Android Zygote / app_process 特征
+  if (/app_process|zygote/.test(exe)) return true;
+  // 兜底：进程名不是常见 node 且平台是 android
+  if (process.platform === 'android') return true;
+  return false;
 }
 
 let managed: ManagedProc | null = null;
@@ -36,9 +54,31 @@ let starting: Promise<void> | null = null;
 const PLATFORMS: Platform[] = ['qq', 'netease', 'kugou'];
 const UNIFIED_PORT = 9500;
 
-/** 等待子进程真正退出；超时则 SIGKILL 兜底，防止进程残留占端口/内存 */
-function terminateProc(proc: ChildProcess): Promise<void> {
-  if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+/** 等待统一服务真正退出；超时强杀兜底，防止残留占端口/内存。
+ *  process 模式：SIGTERM → 5s 后 SIGKILL。
+ *  worker 模式：先发 shutdown 消息走优雅关闭，超时则 terminate() 强停。
+ */
+function terminateHandle(m: ManagedProc): Promise<void> {
+  if (m.mode === 'process') {
+    const proc = m.handle as ChildProcess;
+    if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+        finish();
+      }, 5000);
+      proc.once('exit', finish);
+      try { proc.kill('SIGTERM'); } catch { finish(); }
+    });
+  }
+  const w = m.handle as Worker;
   return new Promise((resolve) => {
     let done = false;
     const finish = () => {
@@ -48,11 +88,11 @@ function terminateProc(proc: ChildProcess): Promise<void> {
       resolve();
     };
     const timer = setTimeout(() => {
-      try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      try { void w.terminate(); } catch { /* ignore */ }
       finish();
     }, 5000);
-    proc.once('exit', finish);
-    try { proc.kill('SIGTERM'); } catch { finish(); }
+    w.once('exit', finish);
+    try { w.postMessage({ type: 'shutdown' }); } catch { finish(); }
   });
 }
 
@@ -129,63 +169,91 @@ async function doStart(ctx: Ctx): Promise<void> {
     return;
   }
 
-  dlog(ctx, `[内置服务] 启动统一进程（三 Worker）：${entry} @ ${UNIFIED_PORT}`);
-  let proc: ChildProcess;
-  try {
-    // stdio 增加 'ipc'：宿主（咔咔珂）意外退出时 IPC 通道断开，
-    // 统一进程的 'disconnect' 事件会立即自杀，比 PID 心跳更可靠、无 PID 复用误判。
-    // 上游日志仍走 pipe 转发到 ctx.logger。
-    proc = spawn(process.execPath, [entry], {
-      cwd: path.join(ctx.pluginPath, 'upstream'),
-      // 把插件数据目录传给统一进程：QQ 上游的登录态是进程内会话表，重启即失效，
-      // worker 会用这个目录持久化加密会话，避免重启后已保存的 QQ 凭证变成 401。
-      env: { ...process.env, PORT: String(UNIFIED_PORT), KZ_MUSIC_DATA_PATH: ctx.dataPath, KZ_DEBUG_LOG: isDebugLog() ? '1' : '0' },
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      windowsHide: true,
-    });
-  } catch (e) {
-    ctx.logger.error(`[内置服务] 统一进程启动异常：${e instanceof Error ? e.message : String(e)}`);
-    return;
-  }
+  const workerMode = useWorkerMode();
+  const mode: 'process' | 'worker' = workerMode ? 'worker' : 'process';
+  dlog(ctx, `[内置服务] 启动统一服务（${mode === 'worker' ? '进程内 Worker' : '独立进程'}，三 Worker）：@ ${UNIFIED_PORT}`);
 
-  const pipe = (chunk: Buffer, level: 'info' | 'warn') => {
-    // 精简模式丢弃上游 stdout 的 info（请求日志、常规提示），stderr 的 warn/error 始终保留。
+  const forwardLog = (level: 'info' | 'warn', text: string) => {
+    // 精简模式丢弃 info（请求日志、常规提示），warn/error 始终保留。
     if (level === 'info' && !isDebugLog()) return;
-    const s = chunk.toString().trim().split('\n').slice(-2).join(' | ').slice(0, 400);
+    const s = text.trim().split('\n').slice(-2).join(' | ').slice(0, 400);
     if (s) ctx.logger[level](`[upstream] ${s}`);
   };
-  proc.stdout?.on('data', (c: Buffer) => pipe(c, 'info'));
-  proc.stderr?.on('data', (c: Buffer) => pipe(c, 'warn'));
-  proc.once('error', (e) => ctx.logger.error(`[内置服务] 统一进程错误：${e.message}`));
-  proc.once('exit', (code, signal) => {
-    managed = null;
-    const tag = `${code === null ? '' : ' code=' + code}${signal ? ' signal=' + signal : ''}`;
-    // 主动关闭（卸载/重载）或优雅退出都属预期，精简模式静默；非正常退出才报 warn。
-    if (stopping || code === 0) dlog(ctx, `[内置服务] 统一进程退出（预期内）${tag}`);
-    else ctx.logger.warn(`[内置服务] 统一进程意外退出，${tag}`);
-  });
-  managed = { proc, port: UNIFIED_PORT };
+
+  let m: ManagedProc;
+  try {
+    if (workerMode) {
+      // Android：进程内 Worker，不需要外部 node 可执行文件。
+      const wrapper = path.join(ctx.pluginPath, 'upstream', 'android-worker.cjs');
+      if (!fs.existsSync(wrapper)) {
+        ctx.logger.warn(`[内置服务] Android Worker 入口不存在：${wrapper}`);
+        return;
+      }
+      const w = new Worker(wrapper, {
+        workerData: {
+          port: UNIFIED_PORT,
+          dataPath: ctx.dataPath,
+          debugLog: isDebugLog(),
+        },
+      });
+      w.on('message', (msg: any) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.kind === 'log') forwardLog(msg.level === 'error' || msg.level === 'warn' ? 'warn' : 'info', String(msg.text || ''));
+        else if (msg.kind === 'error') ctx.logger.warn(`[upstream] ${msg.text}`);
+      });
+      w.once('error', (e) => ctx.logger.error(`[内置服务] Worker 错误：${e.message}`));
+      w.once('exit', (code) => {
+        managed = null;
+        const tag = ` code=${code}`;
+        if (stopping || code === 0) dlog(ctx, `[内置服务] 统一服务退出（预期内）${tag}`);
+        else ctx.logger.warn(`[内置服务] 统一服务意外退出${tag}`);
+      });
+      m = { handle: w, mode, port: UNIFIED_PORT };
+    } else {
+      // 桌面：独立进程 + IPC + stdio pipe（保持原有行为）
+      const proc = spawn(process.execPath, [entry], {
+        cwd: path.join(ctx.pluginPath, 'upstream'),
+        env: { ...process.env, PORT: String(UNIFIED_PORT), KZ_MUSIC_DATA_PATH: ctx.dataPath, KZ_DEBUG_LOG: isDebugLog() ? '1' : '0' },
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        windowsHide: true,
+      });
+      proc.stdout?.on('data', (c: Buffer) => forwardLog('info', c.toString()));
+      proc.stderr?.on('data', (c: Buffer) => forwardLog('warn', c.toString()));
+      proc.once('error', (e) => ctx.logger.error(`[内置服务] 统一进程错误：${e.message}`));
+      proc.once('exit', (code, signal) => {
+        managed = null;
+        const tag = `${code === null ? '' : ' code=' + code}${signal ? ' signal=' + signal : ''}`;
+        if (stopping || code === 0) dlog(ctx, `[内置服务] 统一进程退出（预期内）${tag}`);
+        else ctx.logger.warn(`[内置服务] 统一进程意外退出，${tag}`);
+      });
+      m = { handle: proc, mode, port: UNIFIED_PORT };
+    }
+  } catch (e) {
+    ctx.logger.error(`[内置服务] 统一服务启动异常：${e instanceof Error ? e.message : String(e)}`);
+    return;
+  }
+  managed = m;
 
   // 启动竞态：若在等待就绪期间收到 cleanup，立即终止，绝不留下无人管理的进程
   if (stopping) {
-    await terminateProc(proc);
+    await terminateHandle(m);
     managed = null;
     return;
   }
 
   const ok = await waitForPort(UNIFIED_PORT, 30000, () => stopping);
   if (stopping) {
-    await terminateProc(proc);
+    await terminateHandle(m);
     managed = null;
     return;
   }
   if (!ok) {
     ctx.logger.error(`[内置服务] 统一端口 ${UNIFIED_PORT} 在 30 秒内未就绪`);
-    await terminateProc(proc);
+    await terminateHandle(m);
     managed = null;
     return;
   }
-  klog(ctx, `[内置服务] 统一进程就绪 @ http://127.0.0.1:${UNIFIED_PORT}（/qq /netease /kugou）`);
+  klog(ctx, `[内置服务] 统一服务就绪 @ http://127.0.0.1:${UNIFIED_PORT}（/qq /netease /kugou）`);
 }
 
 /** 对外启动入口：追踪启动 Promise，cleanup 可等待其收尾，杜绝卸载竞态 */
@@ -222,10 +290,10 @@ export async function stopAllServices(ctx: Ctx): Promise<void> {
     try { await starting; } catch { /* ignore */ }
   }
   if (!managed) return;
-  const proc = managed.proc;
+  const m = managed;
   managed = null;
-  await terminateProc(proc);
-  klog(ctx, '[内置服务] 已关闭统一进程并释放端口');
+  await terminateHandle(m);
+  klog(ctx, '[内置服务] 已关闭统一服务并释放端口');
 }
 
 /** 供 WebUI / 公开接口查询内置服务运行状态 */

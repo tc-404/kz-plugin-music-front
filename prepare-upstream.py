@@ -1,8 +1,12 @@
 """把内置上游服务（含生产依赖）复制到插件构建产物目录。
 
 在 npm run build 之后、pack.py 之前由构建.bat 调用。
-把 <root>/upstream/<平台> 整个复制到 <root>/kz-plugin-music-front/upstream/<平台>。
+把 <root>/upstream/<平台> 整个复制到 <root>/kz-plugin-music-front/upstream/<平台>，
+并剔除 node_modules 里运行时用不到的开发文件（.d.ts / .map / 文档 / zod 源码副本）。
+
+只清理产物副本，不动 upstream/ 源码，所以重复构建始终可复现。
 """
+import fnmatch
 import os
 import shutil
 import subprocess
@@ -17,7 +21,7 @@ if not os.path.isdir(src_root):
     sys.exit(1)
 
 PLATFORMS = ["qq", "netease", "kugou"]
-ENTRY_FILES = ["server.cjs", "worker.cjs"]
+ENTRY_FILES = ["server.cjs", "worker.cjs", "android-worker.cjs"]
 total = 0
 
 # 源码仓库不含 node_modules（GitHub 不传依赖）。构建时若缺依赖，用 lock 精确安装，
@@ -77,3 +81,68 @@ for p in PLATFORMS:
     print("  [upstream] %s -> %.1f MB" % (p, size / 1024 / 1024))
 
 print("  [upstream] total %.1f MB" % (total / 1024 / 1024))
+
+# --- 瘦身后处理：只清理产物副本里的开发期文件，不动源码 ---
+# 规则保守：仅删运行时绝不会 require 的类型声明、source map、文档、示例。
+# LICENSE/NOTICE 一律保留（许可证合规要求）。
+TRIM_DIR_PATTERNS = ("test", "tests", "__tests__", "spec", "specs", "examples", "example")
+TRIM_FILE_PATTERNS = (
+    "*.d.ts", "*.d.cts", "*.d.mts", "*.map",
+    "README", "README.*", "readme", "readme.*",
+    "CHANGELOG", "CHANGELOG.*", "CONTRIBUTING", "CONTRIBUTING.*",
+    # 注意：不能加 HISTORY / HISTORY.* —— jsdom 里有真实模块
+    # lib/jsdom/living/generated/History.js，误删会让网易云 Worker 启动失败。
+    ".eslintrc*", ".prettierrc*",
+)
+KEEP_FILES = {"LICENSE", "LICENSE.md", "LICENSE.txt", "NOTICE", "NOTICE.txt"}
+
+# zod 4.x 包内 src/ 是 TypeScript 源码，package.json exports 的 "@zod/source"
+# 条件仅在源码调试构建下生效；运行时 require('zod') 走 index.cjs。
+# 只删这一个已知包的 src/，不泛化到其他包。
+ZOD_SRC = os.path.join(dst_root, "qq", "node_modules", "zod", "src")
+
+removed_bytes = 0
+removed_count = 0
+
+
+def trim_dir(d):
+    global removed_bytes, removed_count
+    for cur, dirs, files in os.walk(d, topdown=True):
+        # 剪掉不需要的子目录，避免深入遍历
+        keep = []
+        for name in dirs:
+            low = name.lower()
+            if low == ".bin" or low in TRIM_DIR_PATTERNS:
+                shutil.rmtree(os.path.join(cur, name), ignore_errors=True)
+                removed_count += 1
+                continue
+            keep.append(name)
+        dirs[:] = keep
+        for name in files:
+            if name in KEEP_FILES:
+                continue
+            matched = any(fnmatch.fnmatch(name, pat) for pat in TRIM_FILE_PATTERNS)
+            if matched:
+                full = os.path.join(cur, name)
+                try:
+                    removed_bytes += os.path.getsize(full)
+                    os.remove(full)
+                    removed_count += 1
+                except OSError:
+                    pass
+
+for p in PLATFORMS:
+    trim_dir(os.path.join(dst_root, p, "node_modules"))
+
+if os.path.isdir(ZOD_SRC):
+    for cur, _dirs, files in os.walk(ZOD_SRC):
+        for name in files:
+            try:
+                removed_bytes += os.path.getsize(os.path.join(cur, name))
+            except OSError:
+                pass
+    shutil.rmtree(ZOD_SRC, ignore_errors=True)
+    removed_count += 1
+
+print("  [trim] removed %d dev-only files/dirs, %.1f MB" % (
+    removed_count, removed_bytes / 1024 / 1024))

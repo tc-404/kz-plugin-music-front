@@ -1,7 +1,7 @@
 """打包插件产物为 zip（UTF-8 文件名，解压后顶层即插件目录）。
 
-node_modules 内的文件用 ZIP_STORED（多为已压缩的 js/map，二次压缩收益低且耗时），
-其余文件用 ZIP_DEFLATE。
+全量 ZIP_DEFLATE 压缩。实测上游 8944 个文件：STORED 75.7 MB vs DEFLATE6 31.2 MB
+（省 59%，耗时仅多约 1.8 秒），node_modules 里的 JS 是文本，二次压缩收益很高。
 """
 import json
 import os
@@ -21,11 +21,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             full = os.path.join(dirpath, name)
             arcname = os.path.relpath(full, root).replace(os.sep, "/")
             zi = zipfile.ZipInfo.from_file(full, arcname)
-            if "node_modules/" in arcname.replace("\\", "/"):
-                zi.compress_type = zipfile.ZIP_STORED
-            else:
-                zi.compress_type = zipfile.ZIP_DEFLATED
-                zi.compress_level = 6
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.compress_level = 6
             with open(full, "rb") as fh, zf.open(zi, "w") as dest:
                 dest.write(fh.read())
 

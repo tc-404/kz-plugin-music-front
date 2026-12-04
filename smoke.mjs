@@ -412,6 +412,31 @@ console.log('\n=== 测试 6：平台概览与会话、清理 ===');
 const plats = await call('noauth:/platforms', { query: {} });
 check('platforms 返回账号数', plats.data.find(x => x.platform === 'qq').accountCount >= 2);
 check('getSession 可用', mod.api.getSession(sAlt.data.sessionId)?.list?.length === 2);
+
+// ── 回归：无账号（未登录）场景 ──
+// Android 实机发现的 bug：accountCandidates 返回空数组时 search/pick 直接失败，
+// 与"免登录公开路由"的设计矛盾。这里清空 accounts.json 后重载状态来验证匿名回退。
+console.log('\n=== 测试 12：无账号（匿名）搜索与取链 ===');
+const accountsFile = path.join(dataPath, 'accounts.json');
+const savedAccounts = fs.readFileSync(accountsFile, 'utf8');
+fs.writeFileSync(accountsFile, JSON.stringify({ qq: [], netease: [], kugou: [] }));
+// 重新初始化以加载空账号状态（plugin_init 内部重新 loadState）
+await mod.plugin_init(ctx);
+check('无账号时 platforms 账号数为 0',
+  (await call('noauth:/platforms', { query: {} })).data.find(x => x.platform === 'qq').accountCount === 0);
+for (const p of ['qq', 'netease', 'kugou']) {
+  const r = await call('noauth:/search', { query: { platform: p, keyword: '测试', page: '1', limit: '2' } });
+  check(`${p} 无账号时公开搜索仍成功`, r.code === 0 && r.data?.list?.length >= 1, JSON.stringify(r));
+  check(`${p} 无账号时结果不含 accountId`, !r.data?.accountId, JSON.stringify(r.data?.accountId));
+  const exported = await mod.api.search(p, '测试', 1, 2);
+  check(`${p} 无账号时 api.search 仍成功`, exported.list?.length >= 1);
+}
+// 恢复账号状态
+fs.writeFileSync(accountsFile, savedAccounts);
+await mod.plugin_init(ctx);
+check('恢复账号后 platforms 账号数回到 >=2',
+  (await call('noauth:/platforms', { query: {} })).data.find(x => x.platform === 'qq').accountCount >= 2);
+
 await mod.plugin_cleanup(ctx);
 check('cleanup 无异常', true);
 

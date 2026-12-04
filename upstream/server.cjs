@@ -15,13 +15,23 @@
  */
 'use strict';
 
-const { Worker } = require('node:worker_threads');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 
+// ── Android 兼容：以 Worker Thread 运行时，没有独立 node 可执行文件可 spawn。
+// 插件在 Android 上把本文件作为 Worker 加载；此时进程级 API（exit/信号/IPC/心跳）
+// 都要映射到 parentPort，否则 process.exit 会杀掉整个宿主进程。
+const AS_WORKER = !isMainThread;
+if (AS_WORKER && workerData) {
+  process.env.PORT = String(workerData.port || 9500);
+  process.env.KZ_MUSIC_DATA_PATH = workerData.dataPath || '';
+  process.env.KZ_DEBUG_LOG = workerData.debugLog ? '1' : '0';
+}
+const PORT = Number(AS_WORKER && workerData ? workerData.port : process.env.PORT || 9500);
+
 const BASE = __dirname;
-const PORT = Number(process.env.PORT || 9500);
 const HOST = process.env.HOST || '127.0.0.1';
 const WORKER_FILE = path.join(BASE, 'worker.cjs');
 
@@ -47,8 +57,9 @@ const DEBUG_LOG = process.env.KZ_DEBUG_LOG === '1';
 function log(level, msg) {
   // 精简模式只保留 warn/error；调试模式输出全部（含 worker 启停等 info）
   if (!DEBUG_LOG && level === 'info') return;
-  // 统一走 stdout；插件管理器会把它转发到 ctx.logger
-  process.stdout.write('[' + level + '] ' + msg + '\n');
+  const line = '[' + level + '] ' + msg + '\n';
+  if (AS_WORKER && parentPort) parentPort.postMessage({ kind: 'log', level, text: line });
+  else process.stdout.write(line);
 }
 
 function startWorker(pf) {
@@ -188,6 +199,8 @@ const server = http.createServer((req, res) => {
 // 父进程存活检测：IPC 通道断开（宿主意外退出）为主，PID 心跳为兜底。
 // 双保险：IPC 'disconnect' 无 PID 复用误判；心跳覆盖 IPC 异常未触发的情况。
 function startHeartbeat() {
+  // Worker 模式：宿主与上游同进程，无需 PID 心跳；parentPort 关闭即代表宿主退出
+  if (AS_WORKER) return;
   const ppid = process.ppid;
   heartbeat = setInterval(() => {
     try { process.kill(ppid, 0); }
@@ -202,11 +215,23 @@ function startHeartbeat() {
 }
 
 // IPC 通道：插件以 stdio 'ipc' 启动本进程；宿主进程退出时通道断开立即自杀
-process.on('disconnect', () => {
-  if (shuttingDown) return;
-  log('warn', 'IPC 通道断开（宿主已退出），本进程自行退出');
-  shutdown();
-});
+if (!AS_WORKER) {
+  process.on('disconnect', () => {
+    if (shuttingDown) return;
+    log('warn', 'IPC 通道断开（宿主已退出），本进程自行退出');
+    shutdown();
+  });
+}
+
+// Worker 模式：接收宿主发来的 shutdown 指令；parentPort 断开即视为宿主退出
+if (AS_WORKER && parentPort) {
+  parentPort.on('message', (msg) => {
+    if (msg && msg.type === 'shutdown') shutdown();
+  });
+  parentPort.on('close', () => {
+    if (!shuttingDown) shutdown();
+  });
+}
 
 async function shutdown() {
   if (shuttingDown) return;
@@ -225,12 +250,16 @@ async function shutdown() {
   }
   workers.clear();
   log('info', '统一进程已关闭，定时器/连接/worker 均已释放');
-  process.exit(0);
+  if (AS_WORKER && parentPort) parentPort.postMessage({ kind: 'closed' });
+  else process.exit(0);
 }
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+if (!AS_WORKER) {
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
 // 防止未捕获异常导致进程处于半死不活状态：记录后走统一关闭流程
+// Worker 模式下 process.on('uncaughtException') 仍可用，但不要 process.exit
 process.on('uncaughtException', (e) => {
   log('error', '未捕获异常: ' + (e && e.message ? e.message : String(e)));
   shutdown();
@@ -243,9 +272,14 @@ process.on('uncaughtException', (e) => {
   await new Promise((resolve) => server.listen(PORT, HOST, resolve));
   startHeartbeat();
   log('info', '统一入口已监听 http://' + HOST + ':' + PORT + ' （/qq /netease /kugou）');
+  if (AS_WORKER && parentPort) parentPort.postMessage({ kind: 'listening', port: PORT });
   // 后台观测各内部端口就绪情况，仅用于日志，不阻塞代理与监听
   for (const pf of PLATFORMS) {
     const ok = await waitPort(defs[pf].port, 30000);
     log('info', pf + ' 内部端口 ' + defs[pf].port + ': ' + (ok ? '就绪' : '未就绪，等待看门狗重启'));
   }
-})().catch((e) => { log('error', '启动失败: ' + (e && e.message ? e.message : String(e))); process.exit(1); });
+})().catch((e) => {
+  log('error', '启动失败: ' + (e && e.message ? e.message : String(e)));
+  if (AS_WORKER && parentPort) parentPort.postMessage({ kind: 'error', text: String(e && e.message || e) });
+  else process.exit(1);
+});

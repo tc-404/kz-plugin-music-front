@@ -5,7 +5,11 @@ import { dictionaryOf, isDictionary } from '../../util/values.js';
 import { failureResult, okResult } from '../recommend/newRouteResult.js';
 import { songVersionsResult } from './versions.js';
 const MAX_CANDIDATES = 3;
-const REPLACEABLE_HINTS = ['playback.maybe-region-restricted', 'playback.maybe-membership'];
+const REPLACEABLE_HINTS = [
+    'playback.maybe-region-restricted',
+    'playback.maybe-membership',
+    'playback.maybe-taken-down',
+];
 const midOf = (raw) => {
     const mid = typeof raw === 'string' ? raw.trim() : '';
     if (!/^[A-Za-z0-9]{1,64}$/.test(mid))

@@ -117,6 +117,20 @@ const publicSearch: Handler = async (req, res) => {
       if (accountId) break; // 显式指定账号时不轮换
     }
   }
+  // 无账号（或所有账号都失败）时用匿名凭证再试一次：公开搜索本就不要求登录。
+  // 之前候选为空时直接 fail，导致未登录用户搜不了歌，与"免登录公开路由"的设计矛盾。
+  if (!accountId) {
+    try {
+      const { total, songs } = await PROVIDERS[platform].search(
+        state.settings.bases[platform], keyword, page, limit, undefined,
+      );
+      return ok(res, cacheSearch({
+        platform, keyword, page, total, list: songs,
+      }));
+    } catch (e) {
+      lastErr = e;
+    }
+  }
   fail(res, -2, lastErr instanceof Error ? lastErr.message : String(lastErr || '搜索失败'));
 };
 
@@ -165,6 +179,23 @@ const publicPick: Handler = async (req, res) => {
     } catch (e) {
       lastErr = e;
       if (explicit) break; // 请求里显式指定账号时不轮换
+    }
+  }
+  // 无账号（或全部失败）时匿名再试一次：取链失败多因会员限制，但至少应让上游给出原始原因
+  if (!explicit && !accountId) {
+    try {
+      const { url, quality: realQuality } = await PROVIDERS[platform].getUrl(
+        state.settings.bases[platform],
+        { seq: seq || 0, id, title, artist, album, cover, duration },
+        quality,
+        undefined,
+      );
+      return ok(res, {
+        platform, seq, id, title: title || id, artist, album, cover, duration,
+        url, quality: realQuality,
+      });
+    } catch (e) {
+      lastErr = e;
     }
   }
   fail(res, -2, lastErr instanceof Error ? lastErr.message : String(lastErr || '取直链失败'));
@@ -474,6 +505,16 @@ export const api = {
         if (accountId) break;
       }
     }
+    if (!accountId) {
+      try {
+        const r = await PROVIDERS[platform].search(
+          state.settings.bases[platform], keyword, page, limit, undefined,
+        );
+        return cacheSearch({ platform, keyword, page, total: r.total, list: r.songs });
+      } catch (e) {
+        lastErr = e;
+      }
+    }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || '搜索失败'));
   },
   async pick(platform: Platform, id: string, quality?: string, accountId?: string) {
@@ -490,6 +531,18 @@ export const api = {
       } catch (e) {
         lastErr = e;
         if (accountId) break;
+      }
+    }
+    if (!accountId) {
+      try {
+        return await PROVIDERS[platform].getUrl(
+          state.settings.bases[platform],
+          { seq: 0, id, title: '', artist: '', album: '', cover: '', duration: 0 },
+          quality || state.settings.quality,
+          undefined,
+        );
+      } catch (e) {
+        lastErr = e;
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || '取直链失败'));

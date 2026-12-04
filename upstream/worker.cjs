@@ -10,8 +10,22 @@ const { parentPort, workerData } = require('node:worker_threads');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const os = require('node:os');
 
 const { platform, cwd, entry, port, dataPath } = workerData;
+
+// Android 兼容：os.tmpdir() 在 Android 上返回 /tmp 或 app 私有 cache，
+// 咔咔珂进程（u0_a265）无权写入，导致网易云写 anonymous_token 时 EACCES。
+// 把临时目录指向插件数据目录（可写），在所有上游 require 之前生效。
+if (dataPath) {
+  try {
+    const tmpDir = path.join(dataPath, 'tmp');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    os.tmpdir = () => tmpDir;
+  } catch (e) {
+    process.stderr.write('[worker:' + platform + '] tmpdir 重定向失败: ' + (e && e.message || e) + '\n');
+  }
+}
 
 process.env.PORT = String(port);
 process.env.HOST = '127.0.0.1';
