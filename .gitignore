@@ -13,8 +13,26 @@ kz-plugin-music-front/
 **/.auth-state/
 
 # 插件运行时数据（凭证、密钥、会话）
+# 注意：upstream/ 内三个上游服务的 data/ 是运行时必需资源（中国 IP 段表、设备指纹），
+# 不是本插件的凭证数据，必须入库；否则 CI 打出的包在服务器上会缺文件。
 data/
+!upstream/*/data/
+!upstream/*/data/**
 *.log
+
+# upstream 内被同名规则误伤的运行时必需目录（QQ 入口 dist、上传插件 plugins、API config）
+# 这些是第三方服务的源码资源，不是构建产物/垃圾目录，必须入库。
+dist/
+!upstream/*/dist/
+!upstream/*/dist/**
+plugins/
+!upstream/*/plugins/
+!upstream/*/plugins/**
+config/
+!upstream/*/dist/src/config/
+!upstream/*/dist/src/config/**
+!upstream/*/dist-esm/src/config/
+!upstream/*/dist-esm/src/config/**
 
 # 编辑器 / 系统 junk
 .vscode/

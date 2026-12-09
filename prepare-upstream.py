@@ -84,6 +84,41 @@ for p in PLATFORMS:
 
 print("  [upstream] total %.1f MB" % (total / 1024 / 1024))
 
+# --- 关键运行时文件校验（fail fast）---
+# 上传脚本的目录名排除规则曾误删 upstream/qq/dist、upstream/netease/plugins、
+# upstream/netease/data，导致 CI 打出的包装到服务器后 worker 直接 MODULE_NOT_FOUND
+# 反复崩溃（502）。在这里显式断言这些文件必须存在，缺任一个就中止打包，
+# 避免再把坏包发布出去。路径相对各平台产物副本根目录。
+REQUIRED_FILES = {
+    "qq": [
+        "dist/src/app.js",
+        "dist/src/config/index.js",
+    ],
+    "netease": [
+        "app.js",
+        "plugins/upload.js",
+        "plugins/songUpload.js",
+        "data/china_ip_ranges.txt",
+        "data/deviceid.txt",
+    ],
+    "kugou": [
+        "app.js",
+    ],
+}
+missing = []
+for pf, rels in REQUIRED_FILES.items():
+    for rel in rels:
+        if not os.path.isfile(os.path.join(dst_root, pf, *rel.split("/"))):
+            missing.append("%s/%s" % (pf, rel))
+if missing:
+    print("  [upstream] 致命：产物缺少运行时必需文件：")
+    for m in missing:
+        print("    - " + m)
+    print("  这些文件通常是被上传脚本的目录排除规则（dist/data/plugins/config）误删。")
+    print("  请检查 upload-github.bat 的 $GH_UPSTREAM_KEEP_DIRS 是否包含对应目录，")
+    print("  并确认本地 upstream/ 源码中这些文件存在后重新上传。拒绝打包。")
+    sys.exit(2)
+
 # --- 瘦身后处理：只清理产物副本里的开发期文件，不动源码 ---
 # 规则保守：仅删运行时绝不会 require 的类型声明、source map、文档、示例。
 # LICENSE/NOTICE 一律保留（许可证合规要求）。
