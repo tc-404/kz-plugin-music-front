@@ -1,7 +1,7 @@
 {
   "name": "kz-plugin-music-front",
   "plugin": "音乐服务前置",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "debugLog": "",
   "type": "module",
   "main": "index.mjs",
