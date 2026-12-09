@@ -12,7 +12,7 @@ import { PLATFORMS, PLATFORM_NAMES } from './types';
 import { PROVIDERS } from './providers';
 import { probeStatus } from './providers/status';
 import { startAllServices, stopAllServices, serviceStatus } from './services';
-import { dlog, klog } from './log';
+import { dlog, klog, qdebug, setGlobalLogger } from './log';
 import {
   addAccount, accountCandidates, cacheSearch, getAccount, getDefaultAccount, getCredential, getSession, listAccounts, loadState,
   patchAccount, publicAccount, removeAccount, saveSettings, setAccountProfile,
@@ -303,8 +303,10 @@ const adminQrStart: Handler = async (req, res) => {
   const name = b(req, 'name');
   try {
     const base = state.settings.bases[platform];
+    qdebug('qr/start', `platform=${platform}`, `base=${base}`, `channel=${channel}`);
     const key = await PROVIDERS[platform].qrKey(base, channel);
     const img = await PROVIDERS[platform].qrCreate(base, key);
+    qdebug('qr/start 返回', `key=${key}`, `img空=${!img}`);
     pendingQr.set(key, { platform, channel, name, at: Date.now() });
     ok(res, {
       platform, key, qrimg: img,
@@ -324,7 +326,18 @@ const adminQrCheck: Handler = async (req, res) => {
   const pending = pendingQr.get(key);
   const channel = b(req, 'channel') || pending?.channel || 'qq';
   try {
+    qdebug('qr/check', `platform=${platform}`, `key=${key}`, `channel=${channel}`);
     const r = await PROVIDERS[platform].qrCheck(state.settings.bases[platform], key, channel);
+    qdebug('qr/check 结果', `status=${r.status}`,
+      `cred=${r.credential ? 'token=' + !!r.credential.token + ' cookie=' + !!r.credential.cookie + ' userId=' + !!r.credential.userId + ' cookieLen=' + String(r.credential.cookie || '').length : '无'}`);
+    // 兜底：上游若返回 ok 但凭证三个字段全空，拒绝创建空壳账号。
+    // 空壳账号会显示"已登录"却探不到资料，并让后置插件判定无可用音源。
+    const cred = r.credential;
+    const hasCred = !!cred && !!(cred.token || cred.cookie || cred.userId);
+    if (r.status === 'ok' && !hasCred) {
+      ok(res, { status: 'expired', message: '上游未返回有效凭证，请重新扫码' });
+      return;
+    }
     if (r.status === 'ok' && r.credential) {
       const acc = addAccount(
         platform,
@@ -433,6 +446,7 @@ async function refreshAllCredentials(ctx: Ctx): Promise<void> {
 }
 
 export async function plugin_init(ctx: Ctx): Promise<void> {
+  setGlobalLogger(ctx.logger);
   loadState(ctx);
   resetGlobalGuard();
 

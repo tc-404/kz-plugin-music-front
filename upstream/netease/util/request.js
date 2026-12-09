@@ -158,7 +158,7 @@ const chooseUserAgent = (crypto, uaType = 'pc') => {
 }
 
 // cookie处理
-const processCookieObject = (cookie, crypto) => {
+const processCookieObject = (cookie, crypto, skipNmtidProbe = false) => {
   const _ntes_nuid = CryptoJS.lib.WordArray.random(32).toString()
   const os = osMap[cookie.os] || osMap['pc']
 
@@ -182,7 +182,9 @@ const processCookieObject = (cookie, crypto) => {
     processedCookie['NMTID'] = cookie.NMTID
   } else if (NMTID) {
     processedCookie['NMTID'] = NMTID
-  } else if (NMTID_RETRIES_LEFT <= 0 || crypto !== 'eapi') {
+  } else if (skipNmtidProbe || NMTID_RETRIES_LEFT <= 0 || crypto !== 'eapi') {
+    // skipNmtidProbe：扫码登录等关键接口显式跳过 NMTID 探测，用随机值代替，
+    // 避免响应 cookie 被探测分支吞掉（803 授权成功但没凭证）。
     processedCookie['NMTID'] =
       '00O' + CryptoJS.lib.WordArray.random(19).toString()
   }
@@ -254,7 +256,7 @@ const createRequest = async (uri, data, options) => {
     }
 
     if (typeof cookie === 'object') {
-      cookie = processCookieObject(cookie, crypto)
+      cookie = processCookieObject(cookie, crypto, options.skipNmtidProbe)
       Object.keys(headers).forEach((name) => {
         if (name.toLowerCase() === 'cookie') delete headers[name]
       })
@@ -503,8 +505,11 @@ const createRequest = async (uri, data, options) => {
 
         const cleanCookie = (x) => x.replace(/\s*Domain=[^(;|$)]+;*/, '')
 
-        // 仅对真正未携带 NMTID 的探测请求采集并消耗重试次数
+        // 仅对真正未携带 NMTID 的探测请求采集并消耗重试次数。
+        // skipNmtidProbe：扫码登录接口显式跳过探测，否则探测分支只挑 NMTID、
+        // 丢弃 MUSIC_U 等登录凭证，导致 803 成功却拿不到 cookie。
         if (
+          !options.skipNmtidProbe &&
           crypto === 'eapi' &&
           !NMTID &&
           NMTID_RETRIES_LEFT > 0 &&

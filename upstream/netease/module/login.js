@@ -11,7 +11,10 @@ module.exports = async (query, request) => {
     password: query.md5_password || CryptoJS.MD5(query.password).toString(),
     rememberLogin: 'true',
   }
-  let result = await request(`/api/w/login`, data, createOption(query))
+  // 登录接口不参与 NMTID 探测：探测分支会丢弃响应里的登录 cookie。
+  const opt = createOption(query)
+  opt.skipNmtidProbe = true
+  let result = await request(`/api/w/login`, data, opt)
   if (result.body.code === 502) {
     return {
       status: 200,

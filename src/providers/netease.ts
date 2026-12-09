@@ -2,6 +2,7 @@
 
 import type { Credential, StdSong } from '../types';
 import { buildUrl, credToHeaders, credToQuery, fetchJson, findPlayableUrl, firstText, isUpstreamError, pick, toSeconds, upstreamErrorMsg } from '../util';
+import { qdebug } from '../log';
 import type { SearchOut, UrlOut } from './qq';
 
 /** 搜索：GET /search?keywords=&type=1&limit=&offset= → result.songs[] */
@@ -103,17 +104,33 @@ export async function qrCheck(base: string, key: string): Promise<{ status: stri
   // 网易云官方要求轮询务必带时间戳防止缓存；否则手机确认后拿到的还是旧的 801「等待扫码」，
   // 表现为「手机上已确认登录，WebUI 仍停在二维码/等待状态」。
   const data = await fetchJson(buildUrl(base, '/login/qr/check', { key, timestamp: String(Date.now()), ua: 'pc' }), { timeoutMs: 12000 });
+  qdebug('netease qr/check 原始返回', JSON.stringify({
+    code: data?.code, status: data?.status, dataCode: data?.data?.code,
+    message: data?.message, dataMessage: data?.data?.message,
+    cookie: data?.cookie ? String(data.cookie).slice(0, 120) : '',
+    dataCookie: data?.data?.cookie ? String(data.data.cookie).slice(0, 120) : '',
+    setCookie: (data as any)?.__setCookie ? String((data as any).__setCookie).slice(0, 160) : '',
+    bodyKeys: data && typeof data === 'object' ? Object.keys(data).join(',') : String(data),
+  }));
   if (isUpstreamError(data)) throw new Error(upstreamErrorMsg(data));
   const code = Number(pick(data, ['code', 'status'], 0));
-  const cookie = String(pick(data, ['cookie'], pick(data?.data, ['cookie'], '')));
+  // 部分 api-enhanced 版本把登录 cookie 放在 Set-Cookie 响应头而非 body，
+  // fetchJson 已把原始头挂到 __setCookie，这里作为兜底读取。
+  const cookie = String(
+    pick(data, ['cookie'], pick(data?.data, ['cookie'], '')) || (data as any)?.__setCookie || '',
+  );
 
-  // 兜底：只要拿到有效登录 cookie（含 MUSIC_U），无论状态码定义如何都视为成功。
-  // 不同 api-enhanced 版本成功码可能是 803，cookie 也可能直接给出，以 cookie 为准更稳。
+  // 成功码 803 但没拿到任何 cookie 时，绝不能判成功：否则会写入一个
+  // 没有凭证的空壳账号，表现为"登录成功"却探测不到资料、后置判定无可用音源。
+  // 让其走 expired，WebUI 提示重新扫码，避免产生坏账号。
   if (code === 803 || /MUSIC_U=/.test(cookie)) {
+    qdebug('netease qr/check 命中成功码', `code=${code}`, `cookie空=${!cookie}`, cookie ? `MUSIC_U=${/MUSIC_U=/.test(cookie)}` : '');
+    if (!cookie) return { status: 'expired' };
     return { status: 'ok', credential: { cookie, updatedAt: Date.now() } };
   }
   if (code === 802) return { status: 'scanned' };
   if (code === 801) return { status: 'waiting' };
+  qdebug('netease qr/check 落到 expired', `code=${code}`, `cookie空=${!cookie}`);
   return { status: 'expired' };
 }
 

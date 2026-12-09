@@ -23,3 +23,16 @@ export function dlog(ctx: Ctx, ...a: unknown[]): void {
 export function klog(ctx: Ctx, ...a: unknown[]): void {
   ctx.logger.info(...a);
 }
+
+// --- 无 ctx 场景的调试通道（扫码 Handler / provider 都是 (req,res) 或纯函数，拿不到 ctx）---
+let gLogger: Ctx['logger'] | null = null;
+
+/** 在 plugin_init 里登记全局 logger，供无 ctx 的链路输出调试日志 */
+export function setGlobalLogger(logger: Ctx['logger']): void {
+  gLogger = logger;
+}
+
+/** 无 ctx 场景的调试输出：仅调试模式且已登记 logger 时输出到宿主日志 */
+export function qdebug(tag: string, ...a: unknown[]): void {
+  if (debug && gLogger) gLogger.info(`[扫码调试] ${tag}`, ...a);
+}
