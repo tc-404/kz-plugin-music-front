@@ -22,7 +22,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             arcname = os.path.relpath(full, root).replace(os.sep, "/")
             zi = zipfile.ZipInfo.from_file(full, arcname)
             zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.compress_level = 6
+            # 压缩级别由 ZipFile(compresslevel=6) 统一控制（Python 3.7+）。
+            # 不设 zi.compress_level —— 该属性 Python 3.13 才有，CI 的 3.11 会 AttributeError。
             with open(full, "rb") as fh, zf.open(zi, "w") as dest:
                 dest.write(fh.read())
 
