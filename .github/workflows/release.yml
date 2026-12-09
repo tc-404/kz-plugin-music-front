@@ -46,7 +46,11 @@ jobs:
         run: python3 prepare-upstream.py
 
       - name: 打包正式版 zip
-        run: python3 pack.py
+        run: |
+          # 兼容 Python 3.11：ZipInfo.compress_level 是 3.13+ 才有的属性。
+          # 旧版 pack.py 含该行会在 3.11 崩溃；统一移除（新版无此行时 sed 无操作）。
+          sed -i '/zi\.compress_level/d' pack.py
+          python3 pack.py
 
       - name: 上传到 Release 附件区
         env:
