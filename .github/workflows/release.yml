@@ -1,0 +1,55 @@
+name: 发布正式版
+
+# 在 GitHub 上创建新 Release（发布）时触发：自动构建正式版并上传到该 Release 的附件区。
+# 正式版 = debugLog 为空（精简日志），绝不会打包调试版。
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库（使用 Release 对应的 tag）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 强制正式版（清空 debugLog，禁止打包调试版）
+        run: |
+          node -e "const fs=require('fs');const p='package.json';const j=JSON.parse(fs.readFileSync(p,'utf8'));j.debugLog='';fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')"
+          grep '"debugLog"' package.json
+
+      - name: 安装根目录依赖
+        run: npm ci
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      - name: 构建插件（vite）
+        run: npm run build
+
+      - name: 准备内置上游服务（含生产依赖）
+        run: python3 prepare-upstream.py
+
+      - name: 打包正式版 zip
+        run: python3 pack.py
+
+      - name: 上传到 Release 附件区
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" kz-plugin-music-front-v*.zip --clobber

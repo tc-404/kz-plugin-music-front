@@ -84,7 +84,8 @@ export async function getUrl(
 
 /** 扫码登录：/login/qr/key → /login/qr/create?key=&qrimg=true → /login/qr/check?key= */
 export async function qrKey(base: string): Promise<string> {
-  const data = await fetchJson(buildUrl(base, '/login/qr/key', {}), { timeoutMs: 12000 });
+  // 与上游 qrlogin.html 对齐：key 也带时间戳，避免代理/服务端缓存导致复用旧 key
+  const data = await fetchJson(buildUrl(base, '/login/qr/key', { timestamp: String(Date.now()) }), { timeoutMs: 12000 });
   if (isUpstreamError(data)) throw new Error(upstreamErrorMsg(data));
   const key = String(pick(data, ['unikey', 'key', 'qrKey'], pick(data?.data, ['unikey', 'key'], '')));
   if (!key) throw new Error('获取二维码标识失败');
@@ -92,7 +93,8 @@ export async function qrKey(base: string): Promise<string> {
 }
 
 export async function qrCreate(base: string, key: string): Promise<string> {
-  const data = await fetchJson(buildUrl(base, '/login/qr/create', { key, qrimg: 'true' }), { timeoutMs: 12000 });
+  // platform=web 才会让上游在二维码 URL 里追加 chainId（会话绑定标识），ua=pc 与官方示例一致
+  const data = await fetchJson(buildUrl(base, '/login/qr/create', { key, platform: 'web', qrimg: 'true', timestamp: String(Date.now()), ua: 'pc' }), { timeoutMs: 12000 });
   if (isUpstreamError(data)) throw new Error(upstreamErrorMsg(data));
   return String(pick(data, ['qrimg', 'qrcode'], pick(data?.data, ['qrimg', 'qrcode'], '')));
 }
@@ -100,7 +102,7 @@ export async function qrCreate(base: string, key: string): Promise<string> {
 export async function qrCheck(base: string, key: string): Promise<{ status: string; credential?: Credential }> {
   // 网易云官方要求轮询务必带时间戳防止缓存；否则手机确认后拿到的还是旧的 801「等待扫码」，
   // 表现为「手机上已确认登录，WebUI 仍停在二维码/等待状态」。
-  const data = await fetchJson(buildUrl(base, '/login/qr/check', { key, timestamp: String(Date.now()) }), { timeoutMs: 12000 });
+  const data = await fetchJson(buildUrl(base, '/login/qr/check', { key, timestamp: String(Date.now()), ua: 'pc' }), { timeoutMs: 12000 });
   if (isUpstreamError(data)) throw new Error(upstreamErrorMsg(data));
   const code = Number(pick(data, ['code', 'status'], 0));
   const cookie = String(pick(data, ['cookie'], pick(data?.data, ['cookie'], '')));

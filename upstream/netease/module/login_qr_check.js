@@ -2,7 +2,7 @@ const createOption = require('../util/option.js')
 module.exports = async (query, request) => {
   const data = {
     key: query.key,
-    type: 3,
+    type: 1,
   }
   try {
     let result = await request(

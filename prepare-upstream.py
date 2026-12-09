@@ -40,7 +40,9 @@ def ensure_deps(p):
     cmd = [npm, "ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"]
     if not os.path.isfile(lock):
         print("  [upstream] %s 无 lock，回退 npm install --omit=dev" % p)
-        cmd = [npm, "install", "--omit=dev", "--no-audit", "--no-fund"]
+        # 必须带 --ignore-scripts：qq/netease 的 prepare 脚本是 husky（devDependency），
+        # --omit=dev 下 husky 未安装，执行 prepare 会失败（CI 等干净环境必现）。
+        cmd = [npm, "install", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"]
     try:
         r = subprocess.run(cmd, cwd=os.path.join(src_root, p), shell=(os.name == "nt"))
         if r.returncode != 0:
