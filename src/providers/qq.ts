@@ -55,12 +55,13 @@ export async function search(
 const QQ_QUALITY_FALLBACK = ['m4a', '128', 'best'];
 
 export async function getUrl(
-  base: string, song: StdSong, quality: string, cred: Credential | undefined,
+  base: string, song: StdSong, quality: string, cred: Credential | undefined, strict = false,
 ): Promise<UrlOut> {
   const mid = encodeURIComponent(song.id);
   const wanted = quality || '320';
-  // 去重后的尝试顺序：目标音质优先，随后降级档位
-  const triedQualities = [wanted, ...QQ_QUALITY_FALLBACK.filter((q) => q !== wanted)];
+  // strict=true 时只请求目标档位、不降级：用于「可用音质列表」探测，
+  // 上游实际回报什么档位就标什么档位，避免把降级的 m4a 误报成 320。
+  const triedQualities = strict ? [wanted] : [wanted, ...QQ_QUALITY_FALLBACK.filter((q) => q !== wanted)];
   let firstUpstreamError = '';
 
   for (const q of triedQualities) {

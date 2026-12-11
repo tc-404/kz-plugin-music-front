@@ -218,6 +218,64 @@ const publicPlatforms: Handler = async (req, res) => {
   }));
 };
 
+/** GET /plugin/<id>/api/qualities?sessionId=xxx&seq=1&accountId=xxx
+ *  探测当前账号对这首歌实际可取的音质档位。逐档严格试拉（不降级），
+ *  能拿到直链才列入——天然是「账号权限 ∩ 歌曲支持」的真实交集。
+ *  也支持 platform + id（跳过会话）。
+ */
+const publicQualities: Handler = async (req, res) => {
+  if (!publicGuard(req, res)) return;
+  let platform = getPlatform(req);
+  let id = q(req, 'id');
+  const seq = num(req, 'seq', 0);
+  let accountId = q(req, 'accountId') || undefined;
+  let title = '', artist = '', album = '', cover = '', duration = 0;
+
+  const sessionId = q(req, 'sessionId');
+  if (sessionId) {
+    const session = getSession(sessionId);
+    if (!session) return fail(res, -1, '会话不存在或已过期，请重新搜索');
+    const song = session.list.find((s) => s.seq === seq);
+    if (!song) return fail(res, -1, `序号 ${seq} 不在搜索列表中（共 ${session.list.length} 条）`);
+    platform = session.platform;
+    id = song.id;
+    accountId = session.accountId ?? accountId;
+    title = song.title; artist = song.artist; album = song.album;
+    cover = song.cover; duration = song.duration;
+  }
+  if (!platform) return fail(res, -1, '缺少 platform');
+  if (!id) return fail(res, -1, '缺少 id 或有效的 sessionId+seq');
+
+  const provider = PROVIDERS[platform];
+  const candidates = accountCandidates(platform, accountId);
+  const cred = candidates[0] ? credOf(candidates[0]) : undefined;
+  const song = { seq: seq || 0, id, title, artist, album, cover, duration };
+  const base = state.settings.bases[platform];
+
+  // 逐档并发严格试拉；每档成功才列入，返回的 quality 以上游实际回报为准。
+  const results = await Promise.all(provider.qualities.map(async (opt) => {
+    try {
+      const got = await provider.getUrl(base, song, opt.quality, cred, true);
+      return { ...opt, quality: got.quality || opt.quality, ok: true as const };
+    } catch {
+      return { ...opt, ok: false as const };
+    }
+  }));
+  const available = results
+    .filter((r) => r.ok)
+    .map(({ quality, label }) => ({ quality, label }));
+
+  ok(res, {
+    platform,
+    sessionId: sessionId || undefined,
+    seq: seq || undefined,
+    accountId: candidates[0]?.id,
+    accountName: candidates[0]?.name,
+    vip: !!candidates[0]?.profile?.vip,
+    available,
+  });
+};
+
 const publicHealth: Handler = async (req, res) => {
   if (!publicGuard(req, res)) return;
   ok(res, {
@@ -458,6 +516,7 @@ export async function plugin_init(ctx: Ctx): Promise<void> {
   ctx.router.getNoAuth('/platforms', publicPlatforms);
   ctx.router.getNoAuth('/search', publicSearch);
   ctx.router.getNoAuth('/pick', publicPick);
+  ctx.router.getNoAuth('/qualities', publicQualities);
 
   // WebUI 管理路由
   ctx.router.get('/settings', adminGetSettings);
@@ -560,6 +619,20 @@ export const api = {
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || '取直链失败'));
+  },
+  /** 探测某首歌在当前账号下实际可取的音质；返回 [{quality,label}] */
+  async qualities(platform: Platform, id: string, title = '', artist = '', album = '', cover = '', duration = 0, accountId?: string) {
+    const candidates = accountCandidates(platform, accountId);
+    const cred = candidates[0] ? credOf(candidates[0]) : undefined;
+    const song = { seq: 0, id, title, artist, album, cover, duration };
+    const base = state.settings.bases[platform];
+    const results = await Promise.all(PROVIDERS[platform].qualities.map(async (opt) => {
+      try {
+        const got = await PROVIDERS[platform].getUrl(base, song, opt.quality, cred, true);
+        return { quality: got.quality || opt.quality, label: opt.label };
+      } catch { return null; }
+    }));
+    return results.filter((x): x is { quality: string; label: string } => !!x);
   },
   getSession,
   listAccounts,

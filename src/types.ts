@@ -35,6 +35,10 @@ export interface AccountProfile {
   vip?: boolean;
   userId?: string;
   checkedAt?: number;
+  /** VIP 分级原始值：QQ=green/super，网易云=vipType 数字，酷狗=vip_type/svip_level */
+  vipLevel?: string;
+  vipType?: number;
+  svipLevel?: number;
 }
 
 /** 一个平台下的一个登录账号 */

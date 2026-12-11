@@ -64,11 +64,13 @@ export async function search(
 
 /** 取直链：GET /song/url?id= → data[0].url */
 export async function getUrl(
-  base: string, song: StdSong, quality: string, cred: Credential | undefined,
+  base: string, song: StdSong, quality: string, cred: Credential | undefined, strict = false,
 ): Promise<UrlOut> {
+  // quality 兼容纯数字（320）与带 k 后缀（320k），两者都转成 br 参数
+  const brParam = quality && /^\d+k?$/i.test(quality) ? Number(String(quality).replace(/k$/i, '')) * 1000 : undefined;
   const url = buildUrl(base, '/song/url', {
     id: song.id,
-    br: quality && /^\d+$/.test(quality) ? Number(quality) * 1000 : undefined,
+    br: brParam,
     ...credToQuery('netease', cred),
   });
   const data = await fetchJson(url, { headers: credToHeaders('netease', cred), timeoutMs: 15000 });
@@ -80,7 +82,13 @@ export async function getUrl(
   const entry = Array.isArray(arr) ? arr[0] : pick(arr, [song.id], undefined);
   const br = Number(pick(entry, ['br', 'bitrate'], 0));
   const realQuality = br ? `${Math.round(br / 1000)}k` : (quality || '');
-  return { url: direct, quality: realQuality };
+  // strict=true：上游降级（请求 320 却给 128）时判为不可达，避免音质列表误报。
+  if (strict && brParam && br && br < brParam) {
+    throw new Error(`该档位不可达：请求 ${brParam / 1000}k，实际 ${Math.round(br / 1000)}k`);
+  }
+  // strict 探测时回传请求的原始档位字符串，保证可直接作为 /pick 的 quality 参数回传；
+  // 非 strict 保持原行为，回传上游实际音质给用户展示。
+  return { url: direct, quality: strict && quality ? quality : realQuality };
 }
 
 /** 扫码登录：/login/qr/key → /login/qr/create?key=&qrimg=true → /login/qr/check?key= */

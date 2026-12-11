@@ -86,12 +86,20 @@ export async function probeStatus(platform: Platform, base: string, cred: Creden
       : typeof vipRaw === 'boolean' ? vipRaw
       : Number(vipRaw) > 0 || /true|vip|会员|green|super/i.test(String(vipRaw));
 
-    if (!nickname && !avatar && !userId && vip === undefined) continue;
+    // VIP 分级原始值：音质候选集按等级推断，等级拿不到时退化为按 vip 布尔值全量试拉。
+    const vipLevel = String(pick(data, ['data.vipLevel', 'vipLevel'], ''));
+    const vipTypeN = Number(pick(data, ['data.profile.vipType', 'profile.vipType', 'data.vipType', 'vipType'], 0));
+    const svipLevelN = Number(pick(data, ['data.svip_level', 'svip_level', 'data.profile.svip_level', 'profile.svip_level'], 0));
+
+    if (!nickname && !avatar && !userId && vip === undefined && !vipLevel && !vipTypeN && !svipLevelN) continue;
     sources.push(p);
     if (!merged.nickname && nickname) merged.nickname = nickname;
     if (!merged.avatar && avatar) merged.avatar = avatar;
     if (!merged.userId && userId) merged.userId = userId;
     if (merged.vip === undefined && vip !== undefined) merged.vip = vip;
+    if (!merged.vipLevel && vipLevel && vipLevel !== 'unknown' && vipLevel !== 'free') merged.vipLevel = vipLevel;
+    if (!merged.vipType && vipTypeN > 0) merged.vipType = vipTypeN;
+    if (!merged.svipLevel && svipLevelN > 0) merged.svipLevel = svipLevelN;
   }
 
   if (!sources.length) {

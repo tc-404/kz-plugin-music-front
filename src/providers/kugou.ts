@@ -69,7 +69,7 @@ export async function search(
  *  避免前端只看到笼统的「暂无可用播放直链」。
  */
 export async function getUrl(
-  base: string, song: StdSong, quality: string, cred: Credential | undefined,
+  base: string, song: StdSong, quality: string, cred: Credential | undefined, strict = false,
 ): Promise<UrlOut> {
   const q = ['128', '320', 'flac', 'high'].includes(quality) ? quality : '128';
   const opts = { headers: credToHeaders('kugou', cred), timeoutMs: 15000 };
@@ -88,6 +88,10 @@ export async function getUrl(
     flac: String(pick(meta, ['hash_flac'], '')),
     high: String(pick(meta, ['hash_high'], '')),
   };
+  // strict=true：候选档位没有对应 hash 就是这首歌不支持该档位，不能拿 song.id 兜底假装支持。
+  if (strict && q !== '128' && !hashByQuality[q]) {
+    throw new Error(`该歌曲不支持 ${q} 档位`);
+  }
   const hash = hashByQuality[q] || song.id;
   const urlData = await fetchJson(buildUrl(base, '/song/url', {
     hash, quality: q, ...credToQuery('kugou', cred),
