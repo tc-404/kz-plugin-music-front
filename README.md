@@ -6,7 +6,7 @@
 统一 QQ 音乐 / 网易云音乐 / 酷狗音乐的前置网关插件。把三家的「搜索列表」与「按序号取精准直链」归一成同一套接口，对外暴露免登录的公开数据路由，并提供扫码登录、多账号、WebUI 与内置上游服务。
 
 - 插件 ID：`kz-plugin-music-front`
-- 版本：1.2.2
+- 版本：1.2.3
 - 作者：tc-404
 - 技术栈：TypeScript + Vite（宿主 Node 环境），上游为三个独立开源 Node 服务
 
@@ -64,7 +64,7 @@ npm run typecheck        # tsc --noEmit
 node smoke.mjs           # 冒烟测试（用 mock 上游，不联网）
 npm run build            # vite build → 产物在 kz-plugin-music-front/
 python prepare-upstream.py  # 自动补齐三个上游的依赖（若缺失）并复制进产物
-python pack.py           # 生成 kz-plugin-music-front-v1.2.2.zip
+python pack.py           # 生成 kz-plugin-music-front-v1.2.3.zip
 ```
 
 **关于上游依赖**：源码仓库**不提交** `node_modules`（见 `.gitignore`），但三个上游的 `package.json` + `package-lock.json` 都在。`prepare-upstream.py` 会检查 `upstream/<平台>/node_modules`，若缺失就自动 `npm ci --ignore-scripts --omit=dev` 按 lock 精确安装。所以从 GitHub clone 后直接跑构建即可，无需手动进三个目录装依赖——**但首次构建需联网**（国内可配 npm registry 镜像加速）。构建出的成品 zip 仍内置完整依赖，使用者开箱即用、无需联网。
